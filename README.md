@@ -64,7 +64,9 @@ Common options: `-u/--fake-id[=ID]` (fake user identity — `ID` is a `uid` or
 SRC — a directory or a single file, as `mount --bind` takes either — at guest
 path DST, read-only with `:ro`), `-E/--env VAR=VAL` (set a guest environment
 variable — see below), `-w/--work-dir DIR` (start the guest in
-DIR — see below), `-l/--link2symlink` (emulate hardlinks where the host refuses `link(2)`;
+DIR — see below), `--hostname NAME` (override the guest's reported hostname and
+add it to the guest's `/etc/hosts`),
+`-l/--link2symlink` (emulate hardlinks where the host refuses `link(2)`;
 it also reads and keeps the hardlinks of a rootfs installed by `proot-distro`),
 `-R/--rewrite` (ahead-of-time `svc` rewriting), `--no-proc` (turn off the `/proc`
 emulation described below), `--no-dev` (turn off the `/dev` passthrough),
@@ -82,10 +84,11 @@ strings, so a title written over argv shows, and where the kernel accepts
 `PR_SET_MM_MAP` its own record is pointed at them, which host-side `ps` sees
 too), `mounts`/`mountinfo` describe the rootfs
 and its binds instead of the host's mount namespace, `maps` and the `fd` links
-are mapped back to guest paths, and `loadavg`/`uptime`/`stat` (and the
-`sys/kernel/overflow{u,g}id` sysctls, which bubblewrap insists on reading) are
-synthesized where the host denies them (as Android does), `version` always (the real one
-names the host's kernel and build host). Their `stat` and access checks are
+are mapped back to guest paths; `loadavg` and `uptime` are synthesized, as is
+`stat` and the `sys/kernel/overflow{u,g}id` sysctls (which bubblewrap insists on
+reading) where the host denies them, and `version` always (the real one names
+the host's kernel and build host). `/proc/net/dev` falls back to interface names
+with zeroed counters when the host denies it. Their `stat` and access checks are
 answered to match, so a file the guest can read is one it can also `stat`.
 Separate invocations normally hide each other's processes; `--shared-proc`
 keys the process registry by the rootfs instead — served diskless by a

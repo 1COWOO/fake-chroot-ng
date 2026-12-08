@@ -824,3 +824,21 @@ check_contains "emulated execve closes FD_CLOEXEC fds" \
 check_contains "...and with a full descriptor table, where /proc/self/fd will not open" \
     "cloexec no-proc: table_full=1 cloexec_closed=1 top_closed=1 plain_open=1 -> OK" \
     "$out"
+
+# On the live SIGSYS tier, execve's trap frame can be on a guest alternate
+# signal stack allocated from the heap. Reclaiming to the original break must
+# not unmap that frame before the kernel returns into the new image.
+HASD=$(mktemp -d)
+if [ "$CNG_SECCOMP_LIVE" != 1 ]; then
+    skip "heap-backed signal-frame exec: requires a live SIGSYS filter"
+elif guest_cc_report "$HASD/heapaltstack" tests/guests/heapaltstack.c; then
+    mkdir -p "$HASD/root/bin"
+    cp "$HASD/heapaltstack" "$HASD/root/bin/"
+    # shellcheck disable=SC2086  # $GUEST_BINDS is a deliberately split arg list
+    out=$(run_t 30 $GUEST_BINDS "$HASD/root" /bin/heapaltstack 2>&1)
+    rc=$?
+    check "exec returns safely through a heap-backed alternate stack" 0 "$rc"
+    check_contains "the replacement image starts after signal-frame exec" \
+        "heapaltstack_exec=ok" "$out"
+fi
+rm -rf "$HASD"

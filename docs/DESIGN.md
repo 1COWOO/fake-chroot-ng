@@ -127,10 +127,13 @@ directory tree has none), non-guest pids are hidden, the magic links
 (`exe`/`cwd`/`root`, and the `fd` links' targets) are answered in guest terms,
 and the files that would otherwise describe chroot-ng — `cmdline`, `environ`,
 `auxv`, `maps`, the mount tables — are served from the guest's own view (and
-the global files Android's SELinux hides, `version`, `loadavg`, `uptime`, `stat`
-and `sys/kernel/overflow{u,g}id`,
-answer `stat` and `access` as well as `open`: a refused call on a name we serve
-gets the attributes of a `/proc` regular file). Because
+the global `/proc` files Android's SELinux hides). `/proc/version`, `loadavg`
+and `uptime` are synthesized; `stat`, `/proc/net/dev` and
+`sys/kernel/overflow{u,g}id` are synthesized where the host denies them. A
+refused `stat` or `access` on a name we serve gets the attributes of a `/proc`
+regular file. The `/proc/net/dev` fallback uses the existing interface
+enumeration and zeroes traffic counters, which are unavailable when the host
+file is denied. Because
 we run the guest in this process and never `execve`, those files are the kernel's
 record of *our* invocation, so this is a correctness requirement, not polish.
 `cmdline` and `environ` are the exception that can be fixed at the source, as

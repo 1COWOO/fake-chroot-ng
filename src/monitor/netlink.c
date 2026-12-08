@@ -1542,6 +1542,27 @@ static int enum_ifviews(struct ifview *out, int cap) {
     return n;
 }
 
+/* /proc/net/dev when the host file is unreadable: retain the interfaces the
+ * existing Android-compatible enumeration can see, but counters are unknown
+ * without the host procfs file and are therefore zero. */
+void cng_nl_proc_net_dev(int fd) {
+    struct ifview views[32];
+    int n = enum_ifviews(views, 32);
+    cng_dprintf(fd,
+                "Inter-|   Receive                                                |  "
+                "Transmit\n"
+                " face |bytes    packets errs drop fifo frame compressed "
+                "multicast|bytes    packets errs drop fifo colls carrier "
+                "compressed\n");
+    for (int i = 0; i < n; i++) {
+        cng_dprintf(fd,
+                    "%6s: %7u %7u %4u %4u %4u %5u %10u %9u"
+                    " %8u %7u %4u %4u %4u %5u %7u %10u\n",
+                    views[i].fi.name, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                    0u, 0u, 0u, 0u, 0u, 0u, 0u);
+    }
+}
+
 /* A sockaddr_in carrying `a` into the 24-byte ifreq union. */
 static void put_sin(unsigned char *u, unsigned a) {
     memset(u, 0, 24);

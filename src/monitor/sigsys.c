@@ -773,6 +773,37 @@ int cng_scr_hit(unsigned long lo, unsigned long hi) {
     return 0;
 }
 
+/* Keep a live signal frame (and its alternate stack, when it is on one) mapped
+ * while exec reclaims the outgoing program's heap. */
+unsigned long cng_scr_frame_ceiling(unsigned long limit) {
+    unsigned long ceiling = 0;
+    for (int i = 0; i < CNG_SCR_N; i++) {
+        struct cng_ucontext *uc = (struct cng_ucontext *)
+            __atomic_load_n(&cng_scr[i].uc, __ATOMIC_ACQUIRE);
+        if (!uc)
+            continue;
+        unsigned long u = (unsigned long)uc;
+        if (u >= limit)
+            continue;
+        unsigned long top = u + sizeof(struct cng_ucontext);
+        unsigned long sp = (unsigned long)uc->uc_stack.ss_sp;
+        unsigned long size = uc->uc_stack.ss_size;
+        /* uc_stack describes the registration; test whether the frame itself
+         * lies on it. Keep the whole stack because siginfo precedes uc. */
+        if (size && sp && !(uc->uc_stack.ss_flags & CNG_SS_DISABLE) &&
+            u >= sp && u - sp < size) {
+            unsigned long end = sp + size;
+            if (end > top)
+                top = end;
+        }
+        if (top > limit)
+            top = limit;
+        if (top > ceiling)
+            ceiling = top;
+    }
+    return ceiling;
+}
+
 /* Is `tid` still a thread of this process? tgkill with signal 0 does the
  * existence check and delivers nothing — one syscall, where a /proc read would
  * be several, and this runs inside the handler. */

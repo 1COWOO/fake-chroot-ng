@@ -9,7 +9,9 @@
  * libraries. mounts/mountinfo/mountstats describe the host (on Android, the
  * app-sandbox) mount namespace, which confuses df- and apt-style tools.
  * loadavg, uptime and stat are readable here but denied to apps by Android's
- * SELinux policy, where an unpatched guest tool would simply fail; so are
+ * SELinux policy, where an unpatched guest tool would simply fail. /proc/net/dev
+ * is synthesized where the host denies it, with interface names from the
+ * existing network enumeration and zeroed counters; so are
  * /proc/sys/kernel/overflowuid and overflowgid (bubblewrap reads them first
  * and dies without). Like stat they are served only where the host file is
  * unreadable. And under
@@ -29,14 +31,15 @@
  * follows the inode through dup, fork, exec and a reopen. What still shows the
  * memfd through: mmap of the fd succeeds read-only where the real file
  * answers ENODEV, and fsync returns 0 where it is EINVAL; trapping mmap and
- * fsync wholesale for those is not worth what they would cost. Everything
- * else under /proc stays host passthrough, including stat() of these paths
- * (readers open and read them).
+ * fsync wholesale for those is not worth what they would cost. Every other
+ * path under /proc stays host passthrough. For these names stat/access are
+ * corrected only when the host refuses them; otherwise the kernel's answer is
+ * kept, which is why readers open and read the files.
  *
  * Ported from arm64chroot's sys_procfs.c. What differs is what does NOT need
  * synthesizing here: the guest is a real host process, so its status, stat,
- * statm and the /proc/<pid>/maps *addresses* are already true, and /proc/version
- * is correct because chroot-ng does not fake uname.
+ * statm and the /proc/<pid>/maps *addresses* are already true. /proc/version
+ * is synthesized to match the kernel identity reported by uname.
  */
 #ifndef CNG_PROCFS_H
 #define CNG_PROCFS_H
@@ -57,6 +60,11 @@ extern int cng_g_synth_fd_base;
  * file is readable. Android denies it to apps (which is what the synthesis is
  * for); test hosts do not, so this is how the fallback gets exercised. */
 extern int cng_g_procstat_synth;
+
+/* CNG_PROCNETDEV_SYNTH=1: serve a synthesized /proc/net/dev even where the
+ * host file is readable. Its interface list uses the network enumeration and
+ * counters are zero, so the real file always wins when available. */
+extern int cng_g_procnetdev_synth;
 
 /* CNG_OVERFLOWID_SYNTH=1: serve the synthesized /proc/sys/kernel/overflow{u,g}id
  * even where the host files are readable (Android denies them to apps). */
@@ -89,11 +97,11 @@ void cng_procfs_publish_stack(unsigned long guest_sp);
  * caller fall through to the host. `gflags` are the guest's open flags. */
 int cng_procfs_open(const char *canon, long gflags, long *ret);
 
-/* Regenerate a time-varying file (loadavg, uptime, stat) when a read starts at
- * offset 0: procps opens these once and lseek(0)+rereads every refresh cycle,
- * so an open-time snapshot would freeze top and vmstat. `off` is the read's
- * explicit offset, or -1 to use the description's current one. A no-op for any
- * fd that is not a tracked synthesized file. */
+/* Regenerate a time-varying file (loadavg, uptime, stat, net/dev) when a read
+ * starts at offset 0: procps opens these once and lseek(0)+rereads every refresh
+ * cycle, so an open-time snapshot would freeze top and vmstat. `off` is the
+ * read's explicit offset, or -1 to use the description's current one. A no-op
+ * for any fd that is not a tracked synthesized file. */
 void cng_procfs_pre_read(int fd, long off);
 
 /* The fstat family on a synthesized fd. The kernel has just filled `stat` /

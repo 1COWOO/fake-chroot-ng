@@ -6,6 +6,7 @@
  */
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* The same links read the other way a program can spell them: against an open
@@ -33,6 +34,11 @@ static void at_links(void) {
 
 int main(void) {
     char buf[4096];
+    struct stat st;
+    if (lstat("/proc/self/exe", &st) == 0)
+        printf("exe_lstat=%s\n", S_ISLNK(st.st_mode) ? "symlink" : "other");
+    else
+        printf("exe_lstat=failed\n");
     ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
     if (n < 0) {
         printf("exe=(readlink failed)\n");

@@ -109,6 +109,11 @@ int cng_nl_bind(int fd);
  * real ioctl is the right answer. */
 int cng_nl_ioctl(int fd, unsigned long req, void *arg, long *out);
 
+/* Write a /proc/net/dev fallback using the interface enumeration shared with
+ * the ioctl emulation. Packet counters are zero when the host procfs file is
+ * unavailable. */
+void cng_nl_proc_net_dev(int fd);
+
 /* ---- the broker daemon's side (broker.c) ---------------------------------
  * The daemon owns the other end of every emulated socket in its namespace and
  * is where requests are answered. These run in the daemon only. */

@@ -19,7 +19,8 @@
  *   gargv/gargc  the guest program (gargv[0]) and its arguments
  *
  * The credential/rewrite/loader flags (cng_g_fake_id, cng_g_rewrite,
- * cng_g_loader_file) are set by the option parser before this is called.
+ * cng_g_loader_file) and the optional hostname are set by the option parser
+ * before this is called.
  *
  * gargv[0] is a guest path resolved through the rootfs/bind map. The monitor
  * traps the guest's own path syscalls and translates them (see monitor.h).
@@ -193,6 +194,196 @@ static int set_workdir(struct cng_fs *fs, const char *wd) {
     return 0;
 }
 
+static unsigned char hosts_fold(unsigned char c) {
+    return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static int hosts_token_matches(const char *token, size_t token_len,
+                               int token_long, unsigned field,
+                               const char *name, size_t name_len) {
+    if (field == 0 || token_long || token_len != name_len)
+        return 0;
+    for (size_t i = 0; i < name_len; i++)
+        if (hosts_fold((unsigned char)token[i]) !=
+            hosts_fold((unsigned char)name[i]))
+            return 0;
+    return 1;
+}
+
+/* Find the requested name among aliases in /etc/hosts, ignoring comments and
+ * treating DNS names case-insensitively. Returns 1 if found, 0 if absent, or a
+ * negative errno. */
+static int hosts_name_present(int fd, const char *name, int *ends_newline) {
+    char buf[4096], token[65];
+    size_t name_len = strlen(name), token_len = 0;
+    unsigned field = 0;
+    int token_long = 0, comment = 0, found = 0, saw_byte = 0, last_nl = 1;
+    long r = sys_lseek(fd, 0, CNG_SEEK_SET);
+    if (r < 0)
+        return (int)r;
+
+    for (;;) {
+        r = sys_read(fd, buf, sizeof buf);
+        if (r < 0)
+            return (int)r;
+        if (r == 0)
+            break;
+        for (long i = 0; i < r; i++) {
+            unsigned char c = (unsigned char)buf[i];
+            saw_byte = 1;
+            last_nl = c == '\n';
+            if (c == '\n') {
+                if (!comment && token_len)
+                    found |= hosts_token_matches(token, token_len, token_long,
+                                                 field, name, name_len);
+                token_len = 0;
+                token_long = 0;
+                field = 0;
+                comment = 0;
+                continue;
+            }
+            if (comment)
+                continue;
+            if (c == '#') {
+                if (token_len) {
+                    found |= hosts_token_matches(token, token_len, token_long,
+                                                 field, name, name_len);
+                    field++;
+                    token_len = 0;
+                    token_long = 0;
+                }
+                comment = 1;
+                continue;
+            }
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f') {
+                if (token_len) {
+                    found |= hosts_token_matches(token, token_len, token_long,
+                                                 field, name, name_len);
+                    field++;
+                    token_len = 0;
+                    token_long = 0;
+                }
+                continue;
+            }
+            if (token_len < sizeof token)
+                token[token_len] = (char)c;
+            else
+                token_long = 1;
+            token_len++;
+        }
+    }
+
+    if (!comment && token_len)
+        found |= hosts_token_matches(token, token_len, token_long, field, name,
+                                     name_len);
+    *ends_newline = !saw_byte || last_nl;
+    return found;
+}
+
+static int update_hosts_hostname(const struct cng_fs *fs,
+                                 const char *hostname) {
+    if (fs->rlen == 0) {
+        cng_dprintf(2,
+                    "chroot-ng: warning: --hostname leaves the host "
+                    "/etc/hosts unchanged for an identity rootfs ('/')\n");
+        return 0;
+    }
+    if (cng_fs_mount_of(fs, "/etc/hosts") != CNG_MOUNT_ROOTFS) {
+        cng_dprintf(2,
+                    "chroot-ng: warning: --hostname leaves bind-mounted "
+                    "/etc/hosts unchanged\n");
+        return 0;
+    }
+
+    long rootfd = sys_openat(CNG_AT_FDCWD, ".",
+                             CNG_O_PATH | CNG_O_DIRECTORY | CNG_O_CLOEXEC, 0);
+    if (rootfd < 0) {
+        cng_dprintf(2, "chroot-ng: --hostname: cannot open rootfs (errno %d)\n",
+                    (int)-rootfd);
+        return -1;
+    }
+    long etcfd = sys_openat((int)rootfd, "etc",
+                            CNG_O_PATH | CNG_O_DIRECTORY | CNG_O_NOFOLLOW |
+                                CNG_O_CLOEXEC,
+                            0);
+    if (etcfd < 0) {
+        cng_dprintf(2,
+                    "chroot-ng: --hostname: cannot open rootfs /etc "
+                    "(errno %d)\n",
+                    (int)-etcfd);
+        sys_close((int)rootfd);
+        return -1;
+    }
+    long fd = sys_openat((int)etcfd, "hosts",
+                         CNG_O_RDWR | CNG_O_APPEND | CNG_O_CREAT |
+                             CNG_O_NOFOLLOW | CNG_O_NONBLOCK | CNG_O_CLOEXEC,
+                         0644);
+    sys_close((int)etcfd);
+    sys_close((int)rootfd);
+    if (fd < 0) {
+        cng_dprintf(2,
+                    "chroot-ng: --hostname: cannot open rootfs /etc/hosts "
+                    "(errno %d)\n",
+                    (int)-fd);
+        return -1;
+    }
+
+    char st[144];
+    long r = sys_fstat((int)fd, st);
+    if (r != 0) {
+        cng_dprintf(2,
+                    "chroot-ng: --hostname: cannot inspect rootfs /etc/hosts "
+                    "(errno %d)\n",
+                    (int)-r);
+        sys_close((int)fd);
+        return -1;
+    }
+    if ((*(unsigned *)(st + ST_MODE_OFF) & CNG_S_IFMT) != CNG_S_IFREG) {
+        cng_dprintf(2,
+                    "chroot-ng: --hostname: rootfs /etc/hosts is not a "
+                    "regular file\n");
+        sys_close((int)fd);
+        return -1;
+    }
+
+    int ends_newline = 1;
+    int present = hosts_name_present((int)fd, hostname, &ends_newline);
+    if (present < 0) {
+        cng_dprintf(2,
+                    "chroot-ng: --hostname: cannot read rootfs /etc/hosts "
+                    "(errno %d)\n",
+                    -present);
+        sys_close((int)fd);
+        return -1;
+    }
+    if (!present) {
+        char line[128];
+        size_t n = cng_snprintf(line, sizeof line, "%s127.0.1.1 %s\n",
+                                ends_newline ? "" : "\n", hostname);
+        if (n >= sizeof line) {
+            cng_dprintf(2,
+                        "chroot-ng: --hostname: hosts entry is too long\n");
+            sys_close((int)fd);
+            return -1;
+        }
+        size_t off = 0;
+        while (off < n) {
+            r = sys_write((int)fd, line + off, n - off);
+            if (r <= 0) {
+                cng_dprintf(2,
+                            "chroot-ng: --hostname: cannot update rootfs "
+                            "/etc/hosts (errno %d)\n",
+                            r < 0 ? (int)-r : EIO);
+                sys_close((int)fd);
+                return -1;
+            }
+            off += (size_t)r;
+        }
+    }
+    sys_close((int)fd);
+    return 0;
+}
+
 int cng_run(const char *rootfs, const char *libprefix, const char *workdir,
             const char *const *bind_g, const char *const *bind_h,
             const int *bind_ro, int nb, char *const *env_set, int ne,
@@ -248,6 +439,11 @@ int cng_run(const char *rootfs, const char *libprefix, const char *workdir,
         if (!strncmp(*e, "CNG_PROCSTAT_SYNTH=", 19) && (*e)[19] != '\0' &&
             (*e)[19] != '0')
             cng_g_procstat_synth = 1;
+        /* CNG_PROCNETDEV_SYNTH=1 forces the synthesized /proc/net/dev where
+         * the host file would otherwise be readable. */
+        if (!strncmp(*e, "CNG_PROCNETDEV_SYNTH=", 21) &&
+            (*e)[21] != '\0' && (*e)[21] != '0')
+            cng_g_procnetdev_synth = 1;
         /* CNG_OVERFLOWID_SYNTH=1 does the same for /proc/sys/kernel/overflow{u,g}id. */
         if (!strncmp(*e, "CNG_OVERFLOWID_SYNTH=", 21) && (*e)[21] != '\0' &&
             (*e)[21] != '0')
@@ -360,6 +556,8 @@ int cng_run(const char *rootfs, const char *libprefix, const char *workdir,
         if (sys_getcwd(cwd, sizeof cwd) > 0)
             cng_fs_set_cwd(&g_fs, cwd);
     }
+    if (cng_g_hostname && update_hosts_hostname(&g_fs, cng_g_hostname) != 0)
+        return 1;
     /* -w/--work-dir overrides that default. It has to land here: <program> is
      * resolved against the cwd just below, so a relative one follows -w, exactly
      * as it would follow the cwd of a shell that ran the same command. */
@@ -524,7 +722,7 @@ int cng_run(const char *rootfs, const char *libprefix, const char *workdir,
      * is none to turn off, so they are already honored by not being here. */
     int want_xlate = (strcmp(rootfs, "/") != 0) || nb > 0 || cng_g_fake_id ||
                      cng_g_rewrite || cng_g_l2s || cng_g_no_ptrace ||
-                     cng_g_shared_proc;
+                     cng_g_shared_proc || cng_g_hostname;
     if (want_xlate) {
         int mrc = cng_install_monitor(cng_g_fs);
         /* A monitor that could not be installed is not a warning to print on

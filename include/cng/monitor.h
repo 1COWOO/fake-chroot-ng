@@ -34,6 +34,9 @@
 /* Active filesystem view used by the dispatcher (set before install). */
 extern struct cng_fs *cng_g_fs;
 
+/* Optional UTS nodename exposed by uname(2); NULL preserves the host name. */
+extern const char *cng_g_hostname;
+
 /* Host auxv captured at startup, reused to synthesize the auxv of programs
  * started via emulated execve. */
 extern unsigned long *cng_host_auxv;
@@ -49,9 +52,9 @@ extern unsigned long *cng_host_auxv;
  * host refuses for a mode is made again with the owner bits lent (dac_bypass in
  * dispatch.c), which is root's DAC bypass; and stat ownership is
  * remapped so files owned by the real invoking user (cng_g_host_uid/gid) appear
- * owned by the fake id. The set is process-wide and, because the guest forks for
- * real, is inherited across fork() exactly as the kernel would. cng_g_exe_guest
- * is what /proc/self/exe reports. */
+ * owned by the process's saved fake uid/gid. The set is process-wide and,
+ * because the guest forks for real, is inherited across fork() exactly as the
+ * kernel would. cng_g_exe_guest is what /proc/self/exe reports. */
 /* How many supplementary groups the synthetic set holds. The kernel's own
  * NGROUPS_MAX is 65536, and setgroups(2) beyond this answers -EINVAL, which is
  * the right kind of answer but at the wrong number: 64 was low enough that
@@ -74,8 +77,8 @@ extern int cng_g_fake_id_explicit;       /* an id was requested via -u/--fake-id
                                           * (vs. only implied by --setuid-root):
                                           * when 0, the identity defaults to the
                                           * real invoking id, not 0:0 */
-extern unsigned cng_g_fake_uid;          /* configured id = stat remap target */
-extern unsigned cng_g_fake_gid;          /* (fixed; live ids live in cng_g_cred) */
+extern unsigned cng_g_fake_uid;          /* configured initial fake uid */
+extern unsigned cng_g_fake_gid;          /* configured initial fake gid */
 extern unsigned cng_g_host_uid;          /* real invoking uid, captured at start */
 extern unsigned cng_g_host_gid;          /* real invoking gid */
 /* The live credential set, published as one object: cng_g_cred points at the
@@ -176,9 +179,8 @@ long cng_cred_handle(long nr, long a0, long a1, long a2, long a3, long a4,
  * published set (cred.c). */
 int cng_fake_root(void);
 
-/* Remap a host-side owner for stat results: a file owned by the real invoking
- * user is shown as owned by the fake id; every other owner passes through. A
- * no-op unless a fake identity is active. */
+/* Remap host IDs in guest process metadata (for example peer credentials) to
+ * the configured fake identity. */
 static inline unsigned cng_remap_uid(unsigned u) {
     return (cng_g_fake_id && u == cng_g_host_uid) ? cng_g_fake_uid : u;
 }
@@ -186,21 +188,41 @@ static inline unsigned cng_remap_gid(unsigned g) {
     return (cng_g_fake_id && g == cng_g_host_gid) ? cng_g_fake_gid : g;
 }
 
+/* Remap stat owners to the process's saved fake IDs, as PRoot does. A setuid
+ * program such as sudo then sees invoking-user-owned files as root-owned, while
+ * ordinary user processes retain their own ownership view. */
+static inline unsigned cng_stat_owner_uid(unsigned u) {
+    if (cng_g_fake_id && u == cng_g_host_uid) {
+        struct cng_cred_ids ids;
+        cng_cred_ids(&ids);
+        return ids.suid;
+    }
+    return u;
+}
+static inline unsigned cng_stat_owner_gid(unsigned g) {
+    if (cng_g_fake_id && g == cng_g_host_gid) {
+        struct cng_cred_ids ids;
+        cng_cred_ids(&ids);
+        return ids.sgid;
+    }
+    return g;
+}
+
 /* Visible owner/group of a file with mode `mode`: a setuid/setgid *regular* file
  * is shown as owned by root (0) when the matching --setuid-root/--setgid-root is
  * set — so setuid-root binaries like `su` appear (and, on exec, act) as root;
- * otherwise the plain host->fake remap applies. */
+ * otherwise the saved-ID stat-owner remap applies. */
 static inline unsigned cng_exec_vis_uid(unsigned u, unsigned mode) {
     if (cng_g_setuid_root && (mode & CNG_S_ISUID) &&
         (mode & CNG_S_IFMT) == CNG_S_IFREG)
         return 0;
-    return cng_remap_uid(u);
+    return cng_stat_owner_uid(u);
 }
 static inline unsigned cng_exec_vis_gid(unsigned g, unsigned mode) {
     if (cng_g_setgid_root && (mode & CNG_S_ISGID) &&
         (mode & CNG_S_IFMT) == CNG_S_IFREG)
         return 0;
-    return cng_remap_gid(g);
+    return cng_stat_owner_gid(g);
 }
 
 /* Emulate execve/execveat in-process: load the new program, build its stack,
@@ -627,6 +649,9 @@ int cng_scratch_slot_for(long tid, unsigned long *hi_out);
 /* Does [lo, hi) touch a scratch stack? Asked by the exec reclaim, which
  * must not give a slot back as if it were the outgoing program's. */
 int cng_scr_hit(unsigned long lo, unsigned long hi);
+/* Highest address that must remain mapped below `limit` for a live signal
+ * frame, or 0 when no frame in that region needs preserving. */
+unsigned long cng_scr_frame_ceiling(unsigned long limit);
 
 /* Install the SIGSYS handler alone (no filter, no probes): testing. */
 int cng_sigsys_install_only(void);

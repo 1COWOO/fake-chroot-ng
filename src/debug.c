@@ -490,8 +490,7 @@ int cng_cmd_dtest(int argc, char **argv, char **envp, unsigned long *auxv) {
         return fails ? 1 : 0;
     }
     /* uname must report a fixed kernel identity, and /proc/version must repeat
-     * it word for word — while nodename stays the host's, which is what names
-     * the machine the guest is really on. */
+     * it word for word. Nodename is the host's unless --hostname is set. */
     if (!strcmp(op, "uname")) {
         char host[390], guest[390];
         memset(host, 0, sizeof host);
@@ -504,16 +503,15 @@ int cng_cmd_dtest(int argc, char **argv, char **envp, unsigned long *auxv) {
          * the fake exists to withhold. Every byte after it must be zero. */
         int dirty = 0;
         for (int f = 0; f < 5; f++) {
-            if (f == 1)
-                continue; /* nodename is deliberately the host's */
             const char *p = guest + f * 65;
             for (unsigned k = strlen(p) + 1; k < 65; k++)
                 dirty += p[k] != '\0';
         }
         cng_dprintf(1,
-                    "uname: rc=%d sys=%s rel=%s ver=%s mach=%s node_kept=%d "
-                    "tail_dirty=%d\n",
-                    (int)r, guest, guest + 2 * 65, guest + 3 * 65, guest + 4 * 65,
+                    "uname: rc=%d sys=%s node=%s rel=%s ver=%s mach=%s "
+                    "node_kept=%d tail_dirty=%d\n",
+                    (int)r, guest, guest + 1 * 65, guest + 2 * 65,
+                    guest + 3 * 65, guest + 4 * 65,
                     !strcmp(host + 65, guest + 65), dirty);
         return r == 0 ? 0 : 1;
     }
@@ -1751,6 +1749,14 @@ int cng_cmd_faketest(int argc, char **argv, char **envp, unsigned long *auxv) {
     cng_g_setuid_root = 1;
     cng_g_setgid_root = 1;
 
+    char user_file_stat[128];
+    long ufs = cng_dispatch(__NR_newfstatat, CNG_AT_FDCWD, (long)"/f",
+                            (long)user_file_stat, 0, 0, 0, /*trapped=*/0);
+    if (ufs == 0)
+        cng_dprintf(1, "user_file_stat st_uid=%u st_gid=%u\n",
+                    *(unsigned *)(user_file_stat + 24),
+                    *(unsigned *)(user_file_stat + 28));
+
     char sub[256];
     long sr = cng_dispatch(__NR_newfstatat, CNG_AT_FDCWD, (long)"/suid",
                            (long)sub, 0, 0, 0, /*trapped=*/0);
@@ -1763,6 +1769,13 @@ int cng_cmd_faketest(int argc, char **argv, char **envp, unsigned long *auxv) {
     char suidhost[CNG_PATH_MAX];
     if (cng_fs_translate(&fs, "/suid", suidhost, sizeof suidhost) == 0)
         cng_cred_exec(suidhost);
+    char elevated_file_stat[128];
+    long efs = cng_dispatch(__NR_newfstatat, CNG_AT_FDCWD, (long)"/f",
+                            (long)elevated_file_stat, 0, 0, 0, /*trapped=*/0);
+    if (efs == 0)
+        cng_dprintf(1, "elevated_file_stat st_uid=%u st_gid=%u\n",
+                    *(unsigned *)(elevated_file_stat + 24),
+                    *(unsigned *)(elevated_file_stat + 28));
     cng_dprintf(1, "suid_exec ruid=%d euid=%d egid=%d\n",
                 (int)cng_dispatch(__NR_getuid, 0, 0, 0, 0, 0, 0, 1),
                 (int)cng_dispatch(__NR_geteuid, 0, 0, 0, 0, 0, 0, 1),

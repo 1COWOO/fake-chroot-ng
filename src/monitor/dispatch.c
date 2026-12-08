@@ -50,9 +50,10 @@ const char *cng_g_exe_guest = "/";
 #define CNG_W_OK        2   /* access(2) W_OK */
 
 /* Rewrite a struct stat / statx buffer's ownership under a fake identity: files
- * owned by the real invoking user appear owned by the fake id, and a setuid/
- * setgid executable appears root-owned under --setuid-root/--setgid-root (the
- * st_mode drives that; see cng_exec_vis_*). A no-op unless --fake-id is active. */
+ * owned by the real invoking user appear owned by the process's saved fake
+ * identity, and a setuid/setgid executable appears root-owned under the matching
+ * option (the st_mode drives that; see cng_exec_vis_*). A no-op unless
+ * --fake-id is active. */
 static void stat_remap(void *st) {
     unsigned mode = *(unsigned *)((char *)st + STAT_MODE_OFF);
     unsigned *u = (unsigned *)((char *)st + STAT_UID_OFF);
@@ -220,6 +221,7 @@ void cng_note_blocked(int nr) {
  * we never trap on the re-issue. Same signature as cng_syscall6. */
 int cng_g_debug = 0;
 char **cng_g_host_envp = 0;
+const char *cng_g_hostname = 0;
 
 /* Best-effort path argument among a0/a1 for logging (path syscalls put the path
  * in a0 or a1), taken into `buf` rather than handed back as a guest pointer.
@@ -940,7 +942,8 @@ static int proc_fd_dir(const char *canon) {
     return pl && strcmp(canon + pl, "fd") == 0;
 }
 
-static int proc_magic(char *cur, size_t sz) {
+static int proc_magic(char *cur, size_t sz, int last, int deref_final,
+                      int want_dir) {
     size_t pl = proc_pid_prefix(cur, 0);
     if (!pl)
         return PROC_MAGIC_NONE;
@@ -994,6 +997,10 @@ static int proc_magic(char *cur, size_t sz) {
         vl = 4;
     if (!vl || (rest[vl] != '\0' && rest[vl] != '/'))
         return PROC_MAGIC_NONE;
+
+    /* If the final magic link is not followed, leave it to the kernel. */
+    if (last && !deref_final && !want_dir)
+        return PROC_MAGIC_HOST;
 
     /* The link component alone, for the fixup; the rest rides along after.
      *
@@ -1428,7 +1435,8 @@ int cng_resolve_lim(const char *path, int deref_final, char *out, size_t outsz,
          * name the view cannot express (see dev_magic). */
         if (dev_magic(canon, sizeof canon) < 0)
             return -ENAMETOOLONG;
-        int magic = proc_magic(canon, sizeof canon);
+        int magic = proc_magic(canon, sizeof canon, last, deref_final,
+                               want_dir);
         /* A magic link is a link: RESOLVE_NO_MAGICLINKS refuses it, and
          * RESOLVE_NO_SYMLINKS implies NO_MAGICLINKS. Both are ELOOP, which is
          * what the kernel answers for a constraint it cannot satisfy by
@@ -2574,7 +2582,7 @@ static int leaf_may_synth(const char *p) {
     static const char *const leafs[] = {
         "cmdline", "environ",   "auxv",    "maps",   "mounts", "mountinfo",
         "status",  "mountstats", "loadavg", "uptime", "stat",   "version",
-        "overflowuid", "overflowgid",
+        "dev",     "overflowuid", "overflowgid",
     };
     const char *b = strrchr(p, '/');
     b = b ? b + 1 : p;
@@ -6627,13 +6635,12 @@ static long dispatch_1(long nr, long a0, long a1, long a2, long a3, long a4,
      * than the rootfs — on Android it carries `-android14-11-...`/`-perf`
      * vendor suffixes that identify the phone — and a modern glibc rootfs
      * refuses to start on a release below its build-time minimum whatever else
-     * is true. nodename and domainname are the host's: they name the machine
-     * the guest really is on, which is what a guest expects to see and what
-     * `hostname` reports either way.
+     * is true. nodename is the host's unless --hostname was specified;
+     * domainname remains the host's.
      *
      * The buffer is six 65-byte fields (__NEW_UTS_LEN + 1), and it is ours, not
-     * the guest's: the kernel fills a copy of ours, the four fields are set
-     * there, and the whole struct goes out in one cng_user_copyout. Patching
+     * the guest's: the kernel fills a copy of ours, the synthesized fields are
+     * set there, and the whole struct goes out in one cng_user_copyout. Patching
      * the guest's buffer in place — which is what "the kernel validated this
      * pointer just now" invites — is a store into memory the guest owns, made
      * some syscalls after the kernel last looked at it, and another thread of
@@ -6648,6 +6655,8 @@ static long dispatch_1(long nr, long a0, long a1, long a2, long a3, long a4,
         if (r != 0)
             return r;
         uts_set(u + 0 * 65, "Linux");
+        if (cng_g_hostname)
+            uts_set(u + 1 * 65, cng_g_hostname);
         uts_set(u + 2 * 65, CNG_KREL);
         uts_set(u + 3 * 65, CNG_KVER);
         uts_set(u + 4 * 65, "aarch64");

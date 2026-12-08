@@ -1505,8 +1505,16 @@ static void cng_exec_reset(void) {
                 24 /* sizeof(struct robust_list_head) */, 0, 0, 0, 0);
     if (cng_g_brk0) {
         long cur = CNG_SYS(__NR_brk, 0, 0, 0, 0, 0, 0);
-        if (cur > 0 && (unsigned long)cur > cng_g_brk0)
-            CNG_SYS(__NR_brk, cng_g_brk0, 0, 0, 0, 0, 0);
+        if (cur > 0 && (unsigned long)cur > cng_g_brk0) {
+            unsigned long target = cng_g_brk0;
+            /* rt_sigreturn still reads the active trap frame after takeover. */
+            unsigned long ceiling =
+                cng_scr_frame_ceiling((unsigned long)cur);
+            if (ceiling > target)
+                target = cng_page_up(ceiling);
+            if ((unsigned long)cur > target)
+                CNG_SYS(__NR_brk, target, 0, 0, 0, 0, 0);
+        }
     }
 }
 

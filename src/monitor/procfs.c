@@ -5,6 +5,7 @@
  * inside the SIGSYS handler, so nothing here may block on a lock. */
 #include "cng/loader.h"
 #include "cng/monitor.h"
+#include "cng/netlink.h"
 #include "cng/path.h"
 #include "cng/pin.h"
 #include "cng/procfs.h"
@@ -24,6 +25,7 @@ enum {
     PF_CMDLINE = 1, PF_ENVIRON, PF_AUXV, PF_MAPS,
     PF_MOUNTS, PF_MOUNTINFO, PF_MOUNTSTATS,
     PF_LOADAVG, PF_UPTIME, PF_STAT, PF_STATUS, PF_VERSION, PF_OVERFLOWID,
+    PF_NET_DEV,
 };
 
 /* put_mounts rendering. */
@@ -349,7 +351,7 @@ static void put_mounts(int fd, int fmt) {
     CNG_SYS(__NR_rt_sigprocmask, 2 /*SIG_SETMASK*/, &mask, 0, 8, 0, 0);
 }
 
-/* ---- loadavg / uptime / stat -------------------------------------------- */
+/* ---- loadavg / uptime / stat / net/dev ---------------------------------- */
 
 /* Try-host-first gate for /proc/stat: 1 when the host denies the file (Android
  * SELinux) or CNG_PROCSTAT_SYNTH forces the fallback in tests. Probed once. */
@@ -361,6 +363,24 @@ static int stat_blocked(void) {
             blocked = 1;
         } else {
             long fd = open_host_ro("/proc/stat");
+            blocked = fd < 0;
+            if (fd >= 0)
+                sys_close((int)fd);
+        }
+    }
+    return blocked;
+}
+
+/* Try-host-first gate for /proc/net/dev, with a test override for hosts whose
+ * procfs file is readable. */
+int cng_g_procnetdev_synth = 0;
+static int netdev_blocked(void) {
+    static int blocked = -1;
+    if (blocked < 0) {
+        if (cng_g_procnetdev_synth) {
+            blocked = 1;
+        } else {
+            long fd = open_host_ro("/proc/net/dev");
             blocked = fd < 0;
             if (fd >= 0)
                 sys_close((int)fd);
@@ -918,6 +938,9 @@ static void regen(int fd, int kind, const struct pf_id *id) {
             break;
         case PF_STAT:
             put_stat(wfd);
+            break;
+        case PF_NET_DEV:
+            cng_nl_proc_net_dev(wfd);
             break;
         }
     }
@@ -1606,6 +1629,12 @@ static int synth_kind(const char *canon, char *host, size_t hsz, int *pid,
          * one is already hidden by the path layer. */
         if (kind && !cng_procreg_has(*pid))
             return 0;
+        /* /proc/net is a symlink to /proc/self/net, and a dirfd opened there
+         * can arrive as /proc/<pid>/net/dev. Only our own net namespace is the
+         * one the synthesized global view describes. */
+        if (!kind && *pid == (int)sys_getpid() && !strcmp(leaf, "net/dev") &&
+            netdev_blocked())
+            kind = PF_NET_DEV;
         /* Where the kernel's own record was pointed at the guest's strings, its
          * cmdline and environ are the guest's — read at read time, under its
          * own rules and permission checks — and nothing synthesized from the
@@ -1636,6 +1665,10 @@ static int synth_kind(const char *canon, char *host, size_t hsz, int *pid,
         if (!stat_blocked())
             return 0; /* a readable host file is strictly richer */
         kind = PF_STAT;
+    } else if (!strcmp(canon, "/proc/net/dev")) {
+        if (!netdev_blocked())
+            return 0; /* keep the host's real counters where they are readable */
+        kind = PF_NET_DEV;
     } else if (!strcmp(canon, "/proc/sys/kernel/overflowuid") ||
                !strcmp(canon, "/proc/sys/kernel/overflowgid")) {
         if (!overflowid_blocked(!strcmp(canon, "/proc/sys/kernel/overflowgid")))
@@ -1726,8 +1759,8 @@ int cng_procfs_open(const char *canon, long gflags, long *ret) {
         return 1;
     }
 
-    int refreshable =
-        (kind == PF_LOADAVG || kind == PF_UPTIME || kind == PF_STAT);
+    int refreshable = (kind == PF_LOADAVG || kind == PF_UPTIME ||
+                       kind == PF_STAT || kind == PF_NET_DEV);
     char link[CNG_PATH_MAX];
     synth_link(canon, kind, leaf, pid, link, sizeof link);
     long fd = synth_memfd(refreshable, link);
@@ -1773,6 +1806,9 @@ int cng_procfs_open(const char *canon, long gflags, long *ret) {
         break;
     case PF_STAT:
         put_stat((int)fd);
+        break;
+    case PF_NET_DEV:
+        cng_nl_proc_net_dev((int)fd);
         break;
     case PF_OVERFLOWID:
         put_overflowid((int)fd);
@@ -1877,8 +1913,9 @@ static int synth_name_of(int fd, char *out, size_t sz) {
  * held inode answering after its process is gone, with no path left to ask for
  * one of those; and Android's SELinux policy refuses an app the stat — and the
  * read access check — of the global files it hides (version, loadavg, uptime,
- * stat, sys/kernel/overflow{u,g}id), which is why they are synthesized at all,
- * and which left `stat` and `test -r` failing on a name that `cat` could read.
+ * stat, net/dev, sys/kernel/overflow{u,g}id), which is why they are
+ * synthesized at all, and which left `stat` and `test -r` failing on a name
+ * that `cat` could read.
  * So the procfs mount's own identity carries 0444 (0400 for environ and auxv,
  * which are the owner's alone; 0644 for the two sysctls, root's to write), one
  * link, size 0, 1 KiB blocks, and an inode number: the memfd's for

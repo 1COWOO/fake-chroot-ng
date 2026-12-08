@@ -394,6 +394,12 @@ static void help(char **envp) {
                       "chroot-ng was launched from is never leaked to the guest "
                       "— except under an identity rootfs ('/'), where the host "
                       "cwd already is a guest path and is kept."},
+        {"    --hostname NAME", "Show NAME as the guest's hostname in uname(2) "
+                      "and hostname queries, and add it to the rootfs's "
+                      "/etc/hosts if absent. By default the host's name is "
+                      "preserved. Does not change the host hostname or "
+                      "/etc/hostname; NAME must be 1–64 ASCII letters, digits, "
+                      "dots, underscores, or hyphens."},
         {"-u, --fake-id[=ID]", "Present a fake user identity. ID is a uid or "
                       "uid:gid (a bare -u/--fake-id defaults to 0:0, root; a "
                       "single number sets both uid and gid). Credential syscalls "
@@ -402,11 +408,15 @@ static void help(char **envp) {
                       "chown, and denied access() checks are faked as succeeding."},
         {"    --setuid-root", "Show setuid executables as owned by root (uid 0), "
                       "and on exec elevate the fake identity's effective uid to "
-                      "0. Lets a setuid-root binary such as 'su' gain root under "
-                      "a non-root identity. Implies --fake-id, defaulting to your "
-                      "real uid/gid (not 0:0) unless -u/--fake-id sets one."},
+                      "0. While elevated, files owned by the invoking uid also "
+                      "appear root-owned, so setuid tools such as 'sudo' can "
+                      "check root-owned configuration. Implies --fake-id, "
+                      "defaulting to your real uid/gid (not 0:0) unless "
+                      "-u/--fake-id sets one."},
         {"    --setgid-root", "As --setuid-root, but for setgid executables and "
-                      "the group id (gid 0). Implies --fake-id (see above)."},
+                      "the group id (gid 0); while elevated, files owned by the "
+                      "invoking group also appear root-group-owned. Implies "
+                      "--fake-id (see above)."},
         {"-l, --link2symlink", "Emulate hardlinks with symlinks plus a hidden "
                       "backing file where the host refuses link(2) (Android / "
                       "SELinux answers EACCES/EXDEV/EPERM). Backing files live "
@@ -538,6 +548,10 @@ static void help(char **envp) {
                       "fallback even where the host file is readable. Test "
                       "aid: Android's SELinux policy denies it, which is the "
                       "only case that reaches the fallback otherwise."},
+        {"CNG_PROCNETDEV_SYNTH", "Serve /proc/net/dev from the synthesized "
+                      "fallback even where the host file is readable. The "
+                      "fallback lists known interfaces with zeroed counters; "
+                      "Android's SELinux policy can deny the host file."},
         {"CNG_OVERFLOWID_SYNTH", "Serve /proc/sys/kernel/overflowuid and "
                       "overflowgid from the synthesized fallback (65534) "
                       "even where the host files are readable. Test aid: "
@@ -933,6 +947,36 @@ int cng_main(int argc, char **argv, char **envp, unsigned long *auxv) {
                     if (i + 1 >= argc) return err_needarg("--work-dir");
                     workdir = argv[++i];
                 }
+            } else if (!strcmp(n, "hostname")) {
+                if (!val) {
+                    if (i + 1 >= argc) return err_needarg("--hostname");
+                    val = argv[++i];
+                }
+                size_t len = strlen(val);
+                if (len == 0) {
+                    cng_dprintf(2, "chroot-ng: --hostname must not be empty\n");
+                    return 2;
+                }
+                if (len > 64) {
+                    cng_dprintf(2,
+                                "chroot-ng: --hostname must be at most 64 "
+                                "bytes\n");
+                    return 2;
+                }
+                for (size_t j = 0; j < len; j++) {
+                    unsigned char c = (unsigned char)val[j];
+                    if (!((c >= 'A' && c <= 'Z') ||
+                          (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                          c == '-')) {
+                        cng_dprintf(
+                            2,
+                            "chroot-ng: --hostname may contain only ASCII "
+                            "letters, digits, '.', '_' or '-'\n");
+                        return 2;
+                    }
+                }
+                cng_g_hostname = val;
             } else if (!strcmp(n, "lib-prefix")) {
                 if (val) libprefix = val;
                 else {

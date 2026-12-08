@@ -109,7 +109,9 @@ vfork/`posix_spawn` child-stack handling.
     effective uid is 0 (fake-root), ownership/mode changes (chown/chmod), utime,
     and denied access() checks are faked as succeeding, capget reports the full
     capability set, and stat/statx ownership is remapped so files owned by the
-    real invoking user appear owned by the fake id. Credential syscalls are
+    real invoking user appear owned by the process's saved fake id. Setuid
+    programs with saved uid 0 see those files as root-owned; ordinary user
+    processes see them as their own. Credential syscalls are
     trapped only when `--fake-id` is active (kept out of the filter otherwise).
   - `--setuid-root` / `--setgid-root` (imply `--fake-id`, defaulting to the real
     invoking id rather than 0:0 when no explicit `-u`): setuid/setgid executables
@@ -1433,13 +1435,15 @@ vfork/`posix_spawn` child-stack handling.
     anything: faking the syscall while the host file passed through would leave
     the two contradicting each other, and a distro install script reads whichever
     one it was written against.
-  - `nodename` and `domainname` stay the host's. They name the machine the guest
-    is really on — `hostname` reports it either way, and inventing one would only
-    confuse the user reading it.
-  - **Tests:** new `tests/m17_uname.sh`, 9 legs on a new `dtest uname`. Both
-    readers are asserted to carry the fixed identity, and both to contain no
-    occurrence of the *host's* actual release, which is the leak the change is
-    about. Suite: 457 passed, 0 failed.
+  - `nodename` defaults to the host's, with `--hostname` available as an explicit
+    guest-visible override. When set, the name is added to the rootfs's
+    `/etc/hosts` unless that path is bind-mounted; an identity rootfs never
+    modifies the host's file. `domainname` remains the host's.
+  - **Tests:** `tests/m17_uname.sh` checks both the default and requested
+    nodename, the fixed identity and matching `/proc/version`, and that
+    `/etc/hosts` changes only with `--hostname` and does not gain duplicate
+    aliases on repeated runs. Both kernel-identity readers are checked for the
+    *host's* actual release.
 
 - [x] **M17-15 — the registry holds 4096 processes, and our own identity needs
       no registry at all**

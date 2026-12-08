@@ -567,6 +567,42 @@ if [ "$m11_ready" -eq 1 ]; then
     # loadavg / uptime shape (Android denies the real files to apps).
     m11_sh "loadavg has five fields" "5" 'wc -w < /proc/loadavg'
     m11_sh "uptime has two fields" "2" 'wc -w < /proc/uptime'
+    CNG_PROCNETDEV_SYNTH=1 m11_sh "/proc/net/dev fallback lists interfaces with zeroed counters" "ok" \
+        'awk "NR == 1 { if (\$0 !~ /^Inter-/) bad=1 }
+             NR == 2 { if (\$0 !~ /^ face/) bad=1 }
+             NR > 2 { if (NF != 17) bad=1; if (\$1 == \"lo:\") lo=1
+                      for (i=2; i<=17; i++) if (\$i != 0) bad=1 }
+             END { if (!bad && lo && NR > 2) print \"ok\" }" /proc/net/dev'
+    CNG_PROCNETDEV_SYNTH=1 CNG_PROC_DENY_STAT=1 \
+        m11_sh "/proc/net/dev fallback remains stat-able and readable" "ok" \
+        'test -r /proc/net/dev && test -f /proc/net/dev && echo ok'
+    netdev_self=$(CNG_PROCNETDEV_SYNTH=1 CNG_DEBUG=1 \
+        run -R -b "$M11BIND" "$M11_ALPINE" /bin/busybox cat \
+        /proc/self/net/dev 2>&1)
+    case "$netdev_self" in
+    *"procfs /proc/"*"net/dev -> fd"*)
+        pass=$((pass + 1)); echo "  ok   m11 /proc/self/net/dev uses the denied-file fallback" ;;
+    *)
+        fail=$((fail + 1)); echo "  FAIL m11 /proc/self/net/dev uses the denied-file fallback"
+        printf '%s\n' "$netdev_self" | sed 's/^/    /' ;;
+    esac
+    if [ -r /proc/net/dev ]; then
+        netdev_guest=$(CNG_DEBUG=1 run -R -b "$M11BIND" "$M11_ALPINE" \
+            /bin/busybox cat /proc/net/dev 2>&1)
+        case "$netdev_guest" in
+        *"procfs /proc/net/dev -> fd"*)
+            fail=$((fail + 1)); echo "  FAIL m11 readable /proc/net/dev passes through unchanged"
+            printf '%s\n' "$netdev_guest" | sed 's/^/    /' ;;
+        *"Inter-|   Receive"*)
+            pass=$((pass + 1)); echo "  ok   m11 readable /proc/net/dev passes through unchanged"
+            ;;
+        *)
+            fail=$((fail + 1)); echo "  FAIL m11 readable /proc/net/dev passes through unchanged"
+            printf '%s\n' "$netdev_guest" | sed 's/^/    /' ;;
+        esac
+    else
+        skip "/proc/net/dev passthrough: the host cannot read it"
+    fi
 
     # bubblewrap reads these two before it does anything else and dies where
     # Android denies them. Forced here, the guest gets the kernel's default;

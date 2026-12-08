@@ -48,8 +48,12 @@ check_contains "setuid/setgid/setgroups refuse the invalid id, the keep forms ta
     "$out"
 check_contains "privilege drop is real and irreversible" \
     "setuid_drop rc=0 uid=1000 regain=-1" "$out"
+check_contains "ordinary user sees app-owned files as its own" \
+    "user_file_stat st_uid=1000 st_gid=1000" "$out"
 check_contains "setuid-root shows setuid exec as root:root" \
     "suid_stat st_uid=0 st_gid=0" "$out"
+check_contains "setuid-root process sees app-owned files as root-owned" \
+    "elevated_file_stat st_uid=0 st_gid=0" "$out"
 check_contains "setuid-on-exec elevates euid/egid to 0 (ruid kept)" \
     "suid_exec ruid=1000 euid=0 egid=0" "$out"
 check_contains "su can then become root" "su_to_root rc=0 uid=0" "$out"
@@ -585,6 +589,8 @@ elif guest_cc_report "$EXG/exeprobe" tests/guests/exeprobe.c; then
     out=$(exerun "$EXD/rootfs" /bin/exeprobe 2>/dev/null); rc=$?
     check "the initial program reports its own exe link" 0 $rc
     check_contains "an absolute <program> names itself" "exe=/bin/exeprobe" "$out"
+    check_contains "lstat keeps /proc/self/exe as a symlink" \
+        "exe_lstat=symlink" "$out"
 
     # The same links named against an open /proc/self fd, which is how GNU
     # coreutils resolves every entry of `ls -l /proc/self/`. The magic-link
